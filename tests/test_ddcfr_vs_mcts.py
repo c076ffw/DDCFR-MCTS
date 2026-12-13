@@ -303,7 +303,7 @@ class RunnerIntegrationTest(unittest.TestCase):
                 convergence = list(csv.DictReader(stream))
             for agent in ("ddcfr", "mcts"):
                 curve = [row for row in convergence if row["agent"] == agent]
-                self.assertEqual([int(row["iteration"]) for row in curve], [0, 3, 5])
+                self.assertEqual([int(row["iteration"]) for row in curve], list(range(6)))
                 self.assertAlmostEqual(float(curve[0]["exploitability"]), 11 / 24)
                 self.assertEqual(
                     float(curve[-1]["exploitability"]),
@@ -317,6 +317,10 @@ class RunnerIntegrationTest(unittest.TestCase):
             self.assertEqual(saved["exact"], result["exact"])
             for agent in ("ddcfr", "mcts"):
                 self.assertEqual(
+                    saved["training"][agent]["convergence_history"],
+                    result["training"][agent]["convergence_history"],
+                )
+                self.assertEqual(
                     saved["training"][agent]["exploitability"],
                     result["training"][agent]["exploitability"],
                 )
@@ -329,6 +333,67 @@ class RunnerIntegrationTest(unittest.TestCase):
                 sum(row["winner"] == "DDCFR" for row in saved_records),
                 result["matches"]["ddcfr_wins"],
             )
+
+    def test_common_convergence_grid_is_independent_of_training_blocks(self):
+        from ddcfr.es.cfr_model import CFRModel
+
+        # Both agents use identical discount parameters; only their block
+        # boundaries differ. Their measurements must agree at every checkpoint.
+        actions = [
+            {"abg": [-0.4, 1.0, -0.2], "tau": tau}
+            for tau in (2, 0, 2)  # Learned blocks: 5, 1, 5 iterations.
+        ]
+        for baseline in ("fixed", "learned"):
+            for interval, expected in ((3, [0, 3, 6, 9, 11]), (20, [0, 11])):
+                with self.subTest(baseline=baseline, interval=interval):
+                    with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                        CFRModel, "forward", side_effect=actions,
+                    ):
+                        result = runner.main([
+                            "--baseline", baseline,
+                            "--iterations", "11",
+                            "--eval-interval", str(interval),
+                            "--simulations", "1", "--max-depth", "1",
+                            "--tau", "4", "--hands", "2",
+                            "--alpha-range", "1.5", "1.5",
+                            "--beta-range", "0", "0",
+                            "--gamma-range", "2", "2",
+                            "--mcts-seed", "7", "--match-seed", "9",
+                        ])
+
+                    self.assertEqual(result["config"]["eval_interval"], interval)
+                    output = Path(result["config"]["output"])
+                    with (output / "convergence.csv").open(newline="") as stream:
+                        rows = list(csv.DictReader(stream))
+                    for agent in ("ddcfr", "mcts"):
+                        curve = result["training"][agent]["convergence_history"]
+                        self.assertEqual([row["iteration"] for row in curve], expected)
+                        self.assertEqual(
+                            curve[-1]["exploitability"],
+                            result["training"][agent]["exploitability"],
+                        )
+                        saved_curve = [row for row in rows if row["agent"] == agent]
+                        self.assertEqual(
+                            [int(row["iteration"]) for row in saved_curve], expected,
+                        )
+                        self.assertEqual(
+                            [float(row["exploitability"]) for row in saved_curve],
+                            [row["exploitability"] for row in curve],
+                        )
+                    ddcfr = result["training"]["ddcfr"]
+                    mcts = result["training"]["mcts"]
+                    if baseline == "learned":
+                        self.assertEqual(
+                            [row["end_iteration"] for row in ddcfr["history"]],
+                            [5, 6, 11],
+                        )
+                    self.assertEqual(
+                        [row["end_iteration"] for row in mcts["history"]], [4, 8, 11],
+                    )
+                    for left, right in zip(
+                        ddcfr["convergence_history"], mcts["convergence_history"],
+                    ):
+                        self.assertAlmostEqual(left["exploitability"], right["exploitability"])
 
     def test_explicit_zero_mcts_seed_and_match_seed_reproduce_training_and_matches(self):
         arguments = [
@@ -465,6 +530,15 @@ class RunnerIntegrationTest(unittest.TestCase):
                 runner.main(["--baseline", "fixed", "--hands", "99"])
         self.assertEqual(caught.exception.code, 2)
 
+    def test_cli_rejects_nonpositive_eval_intervals_before_training(self):
+        for interval in ("0", "-1"):
+            with self.subTest(interval=interval), contextlib.redirect_stderr(io.StringIO()):
+                with mock.patch.object(runner, "train_ddcfr") as train:
+                    with self.assertRaises(SystemExit) as caught:
+                        runner.main(["--eval-interval", interval])
+                self.assertEqual(caught.exception.code, 2)
+                train.assert_not_called()
+
     def test_bundled_learned_model_runs_to_requested_iteration(self):
         with contextlib.redirect_stdout(io.StringIO()):
             result = runner.main(
@@ -485,6 +559,10 @@ class RunnerIntegrationTest(unittest.TestCase):
             self.assertEqual(training["history"][-1]["end_iteration"], 3)
             self.assertTrue(math.isfinite(training["exploitability"]))
             self.assertGreater(training["exploitability"], 0.0)
+            self.assertEqual(
+                [row["iteration"] for row in training["convergence_history"]],
+                [0, 1, 2, 3],
+            )
         self.assertEqual(result["matches"]["hands"], 10)
 
 

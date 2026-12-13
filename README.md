@@ -56,7 +56,7 @@ python scripts/run_continuous_mcts_parameter_search.py \
 
 保存先を指定した場合、既存の `convergence.csv` は上書きしない。再実行時は別の保存先を指定するか、`--output-dir` を省略する。
 
-DDCFR と DDCFR＋MCTS の両方を比較する場合は、`python scripts/play_ddcfr_vs_mcts.py` を使うと、初期状態と各ブロック末尾での両者の収束曲線を `results/DDCFR_vs_MCTS/<UTC日時>/` に自動保存する。`--output <新しい保存先>` で保存先を変更できる。詳細は [対戦比較スクリプトの説明](scripts/README_ddcfr_vs_mcts.md) を参照。
+DDCFR と DDCFR＋MCTS の最終 Exploitability を比較する場合は、`python scripts/play_ddcfr_vs_mcts.py` を使う。両者を同じ反復数で学習し、収束曲線と比較結果を `results/DDCFR_MCTS_Exploitability/<UTC日時>/` に自動保存する。既定は毎反復で、`--eval-interval N` で記録間隔を変更できる。初期状態と最終反復は必ず記録する。`--output <新しい保存先>` で保存先を変更できる。詳細は [Exploitability比較スクリプトの説明](scripts/README_ddcfr_vs_mcts.md) を参照。
 
 最終時点までの仮実行、元のsolverの状態保持、予算制限、ブロックごとの再探索は、次のテストで確認できる。
 
