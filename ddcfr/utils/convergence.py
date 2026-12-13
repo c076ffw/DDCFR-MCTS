@@ -30,6 +30,27 @@ def save_convergence_plot(series, path, title):
     figure.savefig(path, dpi=150)
 
 
+def save_gamma_plot(series, path, title):
+    """Plot each agent's selected gamma as a step curve over iterations."""
+    figure = Figure(figsize=(9, 3.2 * len(series)), constrained_layout=True)
+    FigureCanvasAgg(figure)
+    axes = figure.subplots(len(series), 1, sharex=True, squeeze=False).ravel()
+    for axis, (label, history) in zip(axes, series.items()):
+        if not history:
+            continue
+        edges = [history[0]["start_iteration"]]
+        edges.extend(row["end_iteration"] for row in history)
+        values = [row["gamma"] for row in history]
+        axis.step(edges, values + [values[-1]], where="post", linewidth=1.5)
+        axis.set_title(label, loc="left")
+        axis.set_ylabel("γ")
+        axis.grid(True, alpha=0.3)
+        axis.margins(y=0.08)
+    axes[-1].set_xlabel("DDCFR iteration")
+    figure.suptitle(title)
+    figure.savefig(path, dpi=150)
+
+
 class ConvergenceRecorder:
     def __init__(self, folder, title):
         self.folder = Path(folder)

@@ -22,7 +22,7 @@ python scripts/play_ddcfr_vs_mcts.py \
   --seed 0 --mcts-seed 0
 ```
 
-標準設定では両者を1000イテレーション学習します。MCTSは最大12シミュレーション、探索木の深さ5、ブロック長20です。探索範囲は `alpha=[1,2]`、`beta=[-1,0]`、`gamma=[1,3]` です。
+標準設定では両者を1000イテレーション学習します。MCTSは最大12シミュレーション、探索木の深さ5、ブロック長20です。探索範囲は `alpha=[1,2]`、`beta=[-1,0]`、`gamma=[25,30]` です。
 
 `--seed` はDDCFRベースラインの学習に、`--mcts-seed` はMCTSの候補生成に使います。省略したMCTS seedは実行時に生成され、`result.json` の `config.mcts_seed` に記録されます。
 
@@ -34,6 +34,7 @@ python scripts/play_ddcfr_vs_mcts.py \
 - `training.csv`：各学習ブロックのパラメータ、開始・終了iteration、Exploitability、MCTSの探索量。
 - `convergence.csv`：両者の `agent, iteration, exploitability`。
 - `convergence.png`：両者の収束曲線。縦軸はExploitabilityの対数目盛です。
+- `gamma.png`：各学習ブロックで選ばれたγの推移。DDCFRとDDCFR+MCTSを別々の段に表示し、ブロック中はγが一定であることを階段状の線で示します。
 
 Exploitabilityは小さいほど戦略が均衡に近いことを示します。`--eval-interval N` を指定すると、実solverの収束値をiteration 0、Nの倍数、最終iterationで記録します。MCTSの候補選択や学習ブロックの長さは変えません。
 
@@ -48,7 +49,7 @@ python scripts/play_ddcfr_vs_mcts.py --model path/to/model.pkl
 
 # MCTSの探索範囲を変更する
 python scripts/play_ddcfr_vs_mcts.py \
-  --alpha-range 0 5 --beta-range -5 0 --gamma-range 0 5
+  --alpha-range 0 5 --beta-range -5 0 --gamma-range 25 30
 
 # 初回探索でUCB選択まで行う予算例（残り1000 iterationの場合）
 python scripts/play_ddcfr_vs_mcts.py \

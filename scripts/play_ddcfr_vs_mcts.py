@@ -25,7 +25,7 @@ from ddcfr.cfr import DDCFRSolver
 from ddcfr.game.game_config import KuhnPoker
 from ddcfr.mcts.full_horizon_mcts import FullHorizonParameterMCTS
 from ddcfr.mcts.simulator import apply_action
-from ddcfr.utils.convergence import save_convergence_plot
+from ddcfr.utils.convergence import save_convergence_plot, save_gamma_plot
 from ddcfr.utils.logger import Logger
 
 
@@ -214,6 +214,11 @@ def save_results(folder, result):
                 writer.writerow(dict(agent=agent, **row))
             convergence["DDCFR" if agent == "ddcfr" else "DDCFR+MCTS"] = curve
     save_convergence_plot(convergence, folder / "convergence.png", "KuhnPoker convergence")
+    gamma_series = {
+        "DDCFR": result["training"]["ddcfr"]["history"],
+        "DDCFR+MCTS": result["training"]["mcts"]["history"],
+    }
+    save_gamma_plot(gamma_series, folder / "gamma.png", "KuhnPoker gamma by iteration")
 
 
 def main(argv=None):
@@ -238,7 +243,7 @@ def main(argv=None):
                         help="ES checkpoint used by the learned DDCFR baseline")
     parser.add_argument("--alpha-range", type=float, nargs=2, default=(1.0, 2.0), metavar=("MIN", "MAX"))
     parser.add_argument("--beta-range", type=float, nargs=2, default=(-1.0, 0.0), metavar=("MIN", "MAX"))
-    parser.add_argument("--gamma-range", type=float, nargs=2, default=(1.0, 3.0), metavar=("MIN", "MAX"))
+    parser.add_argument("--gamma-range", type=float, nargs=2, default=(25.0, 30.0), metavar=("MIN", "MAX"))
     parser.add_argument("--simulation-budget", type=nonnegative_int, default=None,
                         help="simulated iterations per search; 0=unlimited; "
                         "default=max(iterations, simulations * max_depth * tau)")

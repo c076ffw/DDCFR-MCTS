@@ -47,7 +47,7 @@ class FullHorizonParameterMCTS:
         pw_alpha=0.5,
         alpha_range=(0.0, 5.0),
         beta_range=(-5.0, 0.0),
-        gamma_range=(0.0, 5.0),
+        gamma_range=(25.0, 30.0),
         tau=5,
         seed=0,
         simulation_budget=None,
