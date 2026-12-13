@@ -11,15 +11,15 @@
 
 ```bash
 conda activate DDCFR
-python scripts/play_ddcfr_vs_mcts.py
+python scripts/play_ddcfr_vs_mcts.py   --baseline learned   --iterations 1000   --simulations 12   --max-depth 5   --tau 20   --seed 0   --mcts-seed 0   --simulation-budget 6000   --eval-interval 5
+
 ```
 
 短い設定例：
 
 ```bash
-python scripts/play_ddcfr_vs_mcts.py \
-  --iterations 20 --simulations 5 --max-depth 2 --tau 5 \
-  --seed 0 --mcts-seed 0
+python scripts/play_ddcfr_vs_mcts.py   --baseline learned   --iterations 1000   --simulations 12   --max-depth 5   --tau 20   --seed 0   --mcts-seed 0   --simulation-budget 6000   --eval-interval 5
+
 ```
 
 標準設定では両者を1000イテレーション学習します。MCTSは最大12シミュレーション、探索木の深さ5、ブロック長20です。探索範囲は `alpha=[1,2]`、`beta=[-1,0]`、`gamma=[1,3]` です。
