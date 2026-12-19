@@ -1,0 +1,9 @@
+python scripts/play_ddcfr_vs_mcts.py \
+  --baseline learned \
+  --iterations 1000 --tau 20 \
+  --simulations 76 --simulation-budget 76000 \
+  --gamma-range 0 11.8825 \
+  --gamma-candidate-values-file /home/c076ffw/DDCFR/results/gamma_candidate_loop_engineering/20261218T220047_088841Z/best_gamma_candidates.json \
+  --seed 0 --mcts-seed 0 --eval-interval 5 \
+  --gamma-candidate-policy schedule_band_2 \
+  --candidate-policy-schedule /home/c076ffw/DDCFR/results/gamma_candidate_loop_engineering/20261218T220047_088841Z/best_candidate_policy_center_schedule.json

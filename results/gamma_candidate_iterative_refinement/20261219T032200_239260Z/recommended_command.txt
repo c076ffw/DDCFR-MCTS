@@ -1,0 +1,4 @@
+python scripts/play_ddcfr_vs_mcts.py \
+  --baseline learned --iterations 1000 --tau 20 \
+  --gamma-schedule results/gamma_candidate_iterative_refinement/20261219T032200_239260Z/winning_gamma_schedule.json \
+  --seed 0 --eval-interval 5

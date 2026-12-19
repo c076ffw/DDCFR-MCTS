@@ -44,7 +44,7 @@ class FullHorizonParameterMCTS:
         max_depth=50,
         exploration_constant=math.sqrt(2),
         pw_k=2.0,
-        pw_alpha=0.5,
+        pw_alpha=0.25,
         alpha_range=(0.0, 5.0),
         beta_range=(-5.0, 0.0),
         gamma_range=(25.0, 30.0),

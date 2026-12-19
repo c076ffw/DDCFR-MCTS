@@ -38,10 +38,8 @@ def save_gamma_plot(series, path, title):
     for axis, (label, history) in zip(axes, series.items()):
         if not history:
             continue
-        edges = [history[0]["start_iteration"]]
-        edges.extend(row["end_iteration"] for row in history)
-        values = [row["gamma"] for row in history]
-        axis.step(edges, values + [values[-1]], where="post", linewidth=1.5)
+        x, values = _step_coordinates(history, "gamma")
+        axis.step(x, values, where="post", linewidth=1.5)
         axis.set_title(label, loc="left")
         axis.set_ylabel("γ")
         axis.grid(True, alpha=0.3)
@@ -49,6 +47,72 @@ def save_gamma_plot(series, path, title):
     axes[-1].set_xlabel("DDCFR iteration")
     figure.suptitle(title)
     figure.savefig(path, dpi=150)
+
+
+def save_parameter_plot(series, parameter, path, title):
+    """Overlay per-iteration parameter schedules so equal values coincide."""
+    figure = Figure(figsize=(9, 5), constrained_layout=True)
+    FigureCanvasAgg(figure)
+    axis = figure.subplots()
+    for index, (label, history) in enumerate(series.items()):
+        if not history:
+            continue
+        x, values = _step_coordinates(history, parameter)
+        axis.step(
+            x,
+            values,
+            where="post",
+            label=label,
+            linestyle="-" if index == 0 else "--",
+            linewidth=1.5,
+        )
+    axis.set_xlabel("DDCFR iteration")
+    axis.set_ylabel(parameter)
+    axis.set_title(title)
+    axis.grid(True, alpha=0.3)
+    if len(series) > 1:
+        axis.legend()
+    figure.savefig(path, dpi=150)
+
+
+def save_search_plot(trace, reference_exploitability, path, title):
+    """Plot best terminal exploitability found as complete rollouts accumulate."""
+    figure = Figure(figsize=(9, 5), constrained_layout=True)
+    FigureCanvasAgg(figure)
+    axis = figure.subplots()
+    if trace:
+        axis.plot(
+            [row["simulation"] for row in trace],
+            [row["best_exploitability"] for row in trace],
+            label="Best found",
+            linewidth=1.5,
+        )
+    if reference_exploitability > 0:
+        axis.axhline(
+            reference_exploitability,
+            color="black",
+            linestyle="--",
+            linewidth=1,
+            label="Baseline DDCFR",
+        )
+    axis.set_yscale("log")
+    axis.set_xlabel("Completed MCTS simulations")
+    axis.set_ylabel("Best final exploitability")
+    axis.set_title(title)
+    axis.grid(True, which="both", alpha=0.3)
+    axis.legend()
+    figure.savefig(path, dpi=150)
+
+
+def _step_coordinates(history, parameter):
+    values = [row[parameter] for row in history]
+    if "start_iteration" in history[0] and "end_iteration" in history[0]:
+        x = [history[0]["start_iteration"]]
+        x.extend(row["end_iteration"] for row in history)
+    else:
+        x = [0]
+        x.extend(row["iteration"] for row in history)
+    return x, values + [values[-1]]
 
 
 class ConvergenceRecorder:

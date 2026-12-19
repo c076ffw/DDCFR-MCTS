@@ -1,0 +1,7 @@
+python scripts/play_ddcfr_vs_mcts.py \
+  --baseline learned \
+  --iterations 1000 --tau 20 \
+  --simulations 190 --simulation-budget 190000 \
+  --gamma-range 25 30 --gamma-step 1 \
+  --seed 0 --mcts-seed 0 --eval-interval 5 \
+  --gamma-candidate-policy monotone_down_2
