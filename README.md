@@ -3,11 +3,44 @@
 > Dynamic Discounted Counterfactual Regret Minimization with Monte Carlo Tree Search <br>
 > DDCFRにおける割引パラメータの決定方法をMCTSに変更した実装
 
-## Overview
+## 研究の概要と目的
 
-本リポジトリでは、Dynamic Discounted Counterfactual Regret Minimization (DDCFR) をベースに、**割引パラメータの決定方法をMonte Carlo Tree Search (MCTS) に変更した手法**を実装・検証する。
+本研究では、Kuhn Pokerを対象に、Dynamic Discounted Counterfactual Regret Minimization（DDCFR）の割引パラメータをMonte Carlo Tree Search（MCTS）で探索する。DDCFRでは反復ごとに後悔と戦略の重みを調整する。本実装では、その調整に使う `alpha`、`beta`、`gamma` のスケジュールを探索対象とし、最終時点のExploitability（戦略の攻略されやすさ）が小さくなる設定を探す。
 
-元のDDCFRでは、学習したモデルを用いて割引スキームを決定する。本研究では、この決定方法をMCTSによる探索に変更する。
+主な実装は次の2方式である。
+
+1. **連続パラメータ探索**：MCTSで `(alpha, beta, gamma, tau)` を選び、選択した設定で `tau` 反復進めてから再探索する。各候補は最終反復まで仮実行して評価する。
+2. **gammaスケジュール探索**：既存DDCFRから得た `alpha`・`beta` の列を固定し、反復区間ごとの `gamma` 列をMCTSで探索する。既存DDCFRの結果と、探索スケジュールを使ったDDCFRの結果を比較する。
+
+研究上の狙いは、あらかじめ学習したモデルに任せていた割引スケジュールの決定を、最終Exploitabilityを評価する探索に置き換えられるか検証することにある。MCTSは限られたシミュレーションで候補を調べる近似探索であり、連続空間や全スケジュールに対する大域最適性を保証しない。
+
+## 主な実装ファイル
+
+以下は `main` と `new-mcts` のGit履歴を比較して確認できる、研究用コード・設定・テストの主な変更箇所である。`results/` 以下には実験で生成したデータも含まれる。
+
+| ファイル | 役割 |
+| --- | --- |
+| [`ddcfr/mcts/full_horizon_mcts.py`](ddcfr/mcts/full_horizon_mcts.py) | 連続パラメータ探索のMCTS。UCB1による選択、Progressive Widening、終端までのrollout評価を実装。 |
+| [`ddcfr/mcts/gamma_schedule_mcts.py`](ddcfr/mcts/gamma_schedule_mcts.py) | ブロックごとのgamma列を探索するMCTS。 |
+| [`ddcfr/mcts/gamma_candidate_policies.py`](ddcfr/mcts/gamma_candidate_policies.py) | gamma探索で深さや中心スケジュールに応じて候補を絞る方針を実装。 |
+| [`ddcfr/mcts/simulator.py`](ddcfr/mcts/simulator.py) | solverの複製、探索用パラメータの適用、仮実行を補助。 |
+| [`ddcfr/utils/convergence.py`](ddcfr/utils/convergence.py) | 実測ExploitabilityのCSV記録と収束グラフの出力。 |
+| [`scripts/run_continuous_mcts_parameter_search.py`](scripts/run_continuous_mcts_parameter_search.py) | 連続パラメータ探索の実行入口。 |
+| [`scripts/play_ddcfr_vs_mcts.py`](scripts/play_ddcfr_vs_mcts.py) | 既存DDCFRとgammaスケジュール探索を実行し、性能を比較。 |
+| [`scripts/run_gamma_candidate_loop_engineering.py`](scripts/run_gamma_candidate_loop_engineering.py) | gamma候補の範囲・配置・候補生成方針を複数条件で比較。 |
+| [`scripts/run_gamma_candidate_iterative_refinement.py`](scripts/run_gamma_candidate_iterative_refinement.py) | 既存の探索結果を初期値としてgammaスケジュールを反復改善。 |
+| [`configs/mcts_gamma_candidates_best.json`](configs/mcts_gamma_candidates_best.json)、[`configs/mcts_gamma_candidate_center_best.json`](configs/mcts_gamma_candidate_center_best.json) | gamma候補値と候補方針の中心スケジュール。 |
+| [`tests/test_ddcfr_vs_mcts.py`](tests/test_ddcfr_vs_mcts.py)、[`tests/test_gamma_schedule_mcts.py`](tests/test_gamma_schedule_mcts.py) | 比較処理とgammaスケジュール探索のテスト。 |
+| [`scripts/README_ddcfr_vs_mcts.md`](scripts/README_ddcfr_vs_mcts.md) | gammaスケジュール比較の引数、探索、出力に関する詳細説明。 |
+
+## 環境構築
+
+初回はConda環境を作成し、有効化する。
+
+```bash
+bash scripts/install.sh
+conda activate DDCFR
+```
 
 ## 全イテレーションを考慮したMCTSによるパラメータ探索
 
@@ -18,7 +51,7 @@ conda activate DDCFR
 python scripts/run_continuous_mcts_parameter_search.py
 ```
 
-デフォルトは1000イテレーション、最大100シミュレーション、木の深さ50、`tau=5`、乱数seed 0。パラメータの探索範囲は `alpha: [0, 5]`、`beta: [-5, 0]`、`gamma: [25, 30]`。`tau` イテレーションの間は同じパラメータを使い、最後のブロックは残りのイテレーション数に合わせて短くする。
+デフォルトは1000イテレーション、最大12シミュレーション、木の深さ5、`tau=20`、乱数seed 0。探索範囲は `alpha: [1, 2]`、`beta: [-1, 0]`、`gamma: [25, 30]`。`tau` イテレーションの間は同じパラメータを使い、最後のブロックは残りのイテレーション数に合わせて短くする。
 
 小さい設定で動作確認する場合は、コマンドラインから設定を変更できる。
 
@@ -29,9 +62,9 @@ python scripts/run_continuous_mcts_parameter_search.py \
 
 報酬は、探索開始時と終端のexploitabilityの常用対数の差。`--max-depth` はMCTSの木を保持する深さの上限で、rolloutの終了地点ではない。木の深さ上限に達しても、rolloutは `--iterations` で指定した終端まで続ける。最後に、根の子のうち訪問回数が最も多いパラメータを次のブロックに採用する。
 
-探索ごとの計算量は `--simulation-budget` で制限できる。これは探索中に進めるDDCFRイテレーション数の予算で、未指定時は `max(iterations, simulations * max_depth * tau)`（デフォルト設定では25000）。残りイテレーション数を `R`、予算を `B` とすると、シミュレーション数を `min(simulations, B // R)` に減らす。評価する終端は短くしない。予算は少なくとも1シミュレーションを完了できる値、すなわち初回は `--iterations` 以上にする必要がある。`--simulation-budget 0` を指定すると予算による制限を解除する。
+探索ごとの計算量は `--simulation-budget` で制限できる。これは1回の探索中に仮実行するDDCFRイテレーション数の予算で、未指定時は `max(iterations, simulations * max_depth * tau)`（既定値では1200）。残りイテレーション数を `R`、予算を `B` とすると、シミュレーション数を `min(simulations, B // R)` に減らす。評価する終端は短くしない。予算は少なくとも1シミュレーションを完了できる値、すなわち初回は `--iterations` 以上にする必要がある。`--simulation-budget 0` を指定すると予算による制限を解除する。
 
-予算なしの場合、全体イテレーション数 `N`、シミュレーション数 `S`、従来の探索先読み幅 `H = max_depth * tau` とすると、各ブロックで探索を繰り返す従来方式の概算は `S * N * H / tau`、終端まで評価する方式は `S * N * (N + tau) / (2 * tau)`（`N` が `tau` の倍数の場合）。デフォルト設定では、それぞれ約500万と1005万の仮想イテレーションに相当する。これは木の共有やsolverの複製・評価コストを含まない概算であり、実行時間を保証するものではない。既定の予算は、従来の1回の探索の名目上の計算量に合わせてシミュレーション数を調整する。
+予算なしの場合、全体イテレーション数を `N`、シミュレーション数を `S`、従来の探索先読み幅を `H = max_depth * tau` とすると、従来方式の概算は `S * N * H / tau`、各rolloutを最終反復まで進める方式は `S * N * (N + tau) / (2 * tau)`（`N` が `tau` の倍数の場合）となる。これは仮想イテレーション数の概算で、木の共有、solverの複製・評価コスト、実行時間を表すものではない。
 
 選択するパラメータは有限回の探索による近似であり、連続パラメータ空間の大域的な最適解は保証しない。各ブロックで選んだパラメータ、実際に完了したシミュレーション数・仮想イテレーション数、最良rolloutの終端exploitabilityを表示する。最良rolloutの値は探索中に評価した続きを使った診断値であり、その後の再探索を含む実行全体の最終値の予測ではない。実行後には実測の最終exploitabilityと各ブロックの履歴を表示する。
 
@@ -56,13 +89,37 @@ python scripts/run_continuous_mcts_parameter_search.py \
 
 保存先を指定した場合、既存の `convergence.csv` は上書きしない。再実行時は別の保存先を指定するか、`--output-dir` を省略する。
 
-DDCFR と DDCFR＋MCTS の最終 Exploitability を比較する場合は、`python scripts/play_ddcfr_vs_mcts.py` を使う。両者を同じ反復数で学習し、収束曲線と比較結果を `results/DDCFR_MCTS_Exploitability/<UTC日時>/` に自動保存する。既定は毎反復で、`--eval-interval N` で記録間隔を変更できる。初期状態と最終反復は必ず記録する。`--output <新しい保存先>` で保存先を変更できる。詳細は [Exploitability比較スクリプトの説明](scripts/README_ddcfr_vs_mcts.md) を参照。
+### 既存DDCFRとgammaスケジュール探索の比較
 
-最終時点までの仮実行、元のsolverの状態保持、予算制限、ブロックごとの再探索は、次のテストで確認できる。
+既定の比較実行は次のとおり。`learned` ベースラインを使うため、既定パス `models/model.pkl` に学習済みモデルが必要である。別の場所にある場合は `--model` で指定する。
 
 ```bash
-python -m unittest tests.test_full_horizon_mcts tests.test_convergence
+python scripts/play_ddcfr_vs_mcts.py
 ```
+
+モデルなしで小さく実行する場合は、固定パラメータベースラインを使える。
+
+```bash
+python scripts/play_ddcfr_vs_mcts.py \
+  --baseline fixed --iterations 100 --tau 20 \
+  --simulations 5 --simulation-budget 500 \
+  --gamma-candidate-policy all --eval-interval 5
+```
+
+比較結果は `results/DDCFR_MCTS_Exploitability/<UTC日時>/` に保存する。`--output` で別の新規ディレクトリを指定できる。
+
+| ファイル | 見方 |
+| --- | --- |
+| `result.json` | 実験条件、時間、探索統計、最終比較値。`comparison.improvement_rate_percent` が正ならMCTS側の最終Exploitabilityが低く、負なら既存DDCFR側が低い。 |
+| `convergence.csv` / `convergence.png` | 両手法の反復ごとの実測Exploitability。グラフは縦軸が対数目盛で、同じ反復数で低い曲線ほど攻略されにくい。 |
+| `training.csv` | 評価した反復での `alpha`、`beta`、`gamma`、`tau`、Exploitability。 |
+| `gamma_schedule.json` | 既存DDCFRのスケジュールとMCTSが選んだgamma列。`--gamma-schedule` に渡して探索を省いた再実行に使える。 |
+| `mcts_search.csv` / `mcts_search.png` | MCTSの各完全rolloutの最終Exploitabilityと、探索の進行に伴う最良値。実行全体の比較は `result.json` と `convergence` を見る。 |
+| `gamma.png`、`alpha.png`、`beta.png` | 反復に沿った各パラメータの推移。 |
+
+`--eval-interval N` で評価間隔を指定する。初期状態と最終反復は必ず記録する。ランダムスケジュールとの比較を追加する場合は `--random-simulations N` を指定する。
+
+候補生成方針の複数条件比較は `python scripts/run_gamma_candidate_loop_engineering.py`、既存候補からの反復改善は `python scripts/run_gamma_candidate_iterative_refinement.py` で実行する。どちらも学習済みモデルを使い、既定ではそれぞれ `results/gamma_candidate_loop_engineering/<UTC日時>/`、`results/gamma_candidate_iterative_refinement/<UTC日時>/` に `loop_results.json` を保存する。完了時には候補値・スケジュールや推奨実行コマンドも保存する。詳細は [gammaスケジュール比較の説明](scripts/README_ddcfr_vs_mcts.md) を参照。
 
 ## Original DDCFR
 
