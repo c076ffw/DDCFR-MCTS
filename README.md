@@ -46,19 +46,7 @@ conda activate DDCFR
 
 Kuhn Pokerで、MCTSにより次のブロックの `(alpha, beta, gamma, tau)` を選び、`tau` イテレーション進めてから再探索する。各探索では、現在のイテレーションから指定した**最終イテレーションまで**solverのコピーを進め、終端のexploitabilityを評価する。これにより、ブロックごとの逐次選択を続けながら、最終結果を考慮してパラメータを決める。
 
-```bash
-conda activate DDCFR
-python scripts/run_continuous_mcts_parameter_search.py
-```
-
 デフォルトは1000イテレーション、最大12シミュレーション、木の深さ5、`tau=20`、乱数seed 0。探索範囲は `alpha: [1, 2]`、`beta: [-1, 0]`、`gamma: [25, 30]`。`tau` イテレーションの間は同じパラメータを使い、最後のブロックは残りのイテレーション数に合わせて短くする。
-
-小さい設定で動作確認する場合は、コマンドラインから設定を変更できる。
-
-```bash
-python scripts/run_continuous_mcts_parameter_search.py \
-  --iterations 20 --simulations 5 --max-depth 2 --tau 5 --seed 0
-```
 
 報酬は、探索開始時と終端のexploitabilityの常用対数の差。`--max-depth` はMCTSの木を保持する深さの上限で、rolloutの終了地点ではない。木の深さ上限に達しても、rolloutは `--iterations` で指定した終端まで続ける。最後に、根の子のうち訪問回数が最も多いパラメータを次のブロックに採用する。
 
@@ -68,7 +56,7 @@ python scripts/run_continuous_mcts_parameter_search.py \
 
 選択するパラメータは有限回の探索による近似であり、連続パラメータ空間の大域的な最適解は保証しない。各ブロックで選んだパラメータ、実際に完了したシミュレーション数・仮想イテレーション数、最良rolloutの終端exploitabilityを表示する。最良rolloutの値は探索中に評価した続きを使った診断値であり、その後の再探索を含む実行全体の最終値の予測ではない。実行後には実測の最終exploitabilityと各ブロックの履歴を表示する。
 
-実行設定とブロックごとの再探索は `scripts/run_continuous_mcts_parameter_search.py`、探索木・候補生成・UCB選択・終端評価・報酬の集計は `ddcfr/mcts/full_horizon_mcts.py`、solverの複製とパラメータ適用は `ddcfr/mcts/simulator.py` が担当する。旧連続MCTSの実装と専用確認スクリプトは削除し、必要な共通処理を `full_horizon_mcts.py` に集約している。
+ブロックごとの再探索は [`scripts/run_continuous_mcts_parameter_search.py`](scripts/run_continuous_mcts_parameter_search.py)、探索木・候補生成・UCB選択・終端評価・報酬の集計は [`ddcfr/mcts/full_horizon_mcts.py`](ddcfr/mcts/full_horizon_mcts.py)、solverの複製とパラメータ適用は [`ddcfr/mcts/simulator.py`](ddcfr/mcts/simulator.py) が担当する。旧連続MCTSの実装と専用確認スクリプトは削除し、必要な共通処理を `full_horizon_mcts.py` に集約している。
 
 ### 強さの収束状況の記録とグラフ
 
@@ -81,29 +69,17 @@ python scripts/run_continuous_mcts_parameter_search.py \
 
 CSVは評価のたびに書き出し、グラフは各ブロック終了時と終了処理で更新する。Ctrl+Cで停止した場合も、それまでに記録した測定値とグラフを残す。デフォルトは毎反復評価で、`--eval-interval` で間隔を変更できる。初期状態・各ブロック末尾・最終反復は、指定間隔にかかわらず記録する。
 
-```bash
-python scripts/run_continuous_mcts_parameter_search.py \
-  --iterations 100 --simulations 5 --max-depth 2 --tau 5 \
-  --eval-interval 5 --output-dir results/my_convergence_run
-```
-
 保存先を指定した場合、既存の `convergence.csv` は上書きしない。再実行時は別の保存先を指定するか、`--output-dir` を省略する。
 
 ### 既存DDCFRとgammaスケジュール探索の比較
 
-既定の比較実行は次のとおり。`learned` ベースラインを使うため、既定パス `models/model.pkl` に学習済みモデルが必要である。別の場所にある場合は `--model` で指定する。
-
-```bash
-python scripts/play_ddcfr_vs_mcts.py
-```
-
-モデルなしで小さく実行する場合は、固定パラメータベースラインを使える。
+指定済みのgammaスケジュールを使って比較する実行コマンドは次のとおり。`--gamma-schedule` で保存済みスケジュールを読み込むため、MCTS探索は再実行しない。`learned` ベースラインを使うため、既定パス `models/model.pkl` に学習済みモデルが必要である。別の場所にある場合は `--model` で指定する。
 
 ```bash
 python scripts/play_ddcfr_vs_mcts.py \
-  --baseline fixed --iterations 100 --tau 20 \
-  --simulations 5 --simulation-budget 500 \
-  --gamma-candidate-policy all --eval-interval 5
+  --baseline learned --iterations 1000 --tau 20 \
+  --gamma-schedule results/gamma_candidate_iterative_refinement/20261219T032200_239260Z/winning_gamma_schedule.json \
+  --seed 0 --eval-interval 5
 ```
 
 比較結果は `results/DDCFR_MCTS_Exploitability/<UTC日時>/` に保存する。`--output` で別の新規ディレクトリを指定できる。
@@ -114,12 +90,12 @@ python scripts/play_ddcfr_vs_mcts.py \
 | `convergence.csv` / `convergence.png` | 両手法の反復ごとの実測Exploitability。グラフは縦軸が対数目盛で、同じ反復数で低い曲線ほど攻略されにくい。 |
 | `training.csv` | 評価した反復での `alpha`、`beta`、`gamma`、`tau`、Exploitability。 |
 | `gamma_schedule.json` | 既存DDCFRのスケジュールとMCTSが選んだgamma列。`--gamma-schedule` に渡して探索を省いた再実行に使える。 |
-| `mcts_search.csv` / `mcts_search.png` | MCTSの各完全rolloutの最終Exploitabilityと、探索の進行に伴う最良値。実行全体の比較は `result.json` と `convergence` を見る。 |
+| `mcts_search.csv` / `mcts_search.png` | MCTS探索を実行した場合の各完全rolloutの最終Exploitabilityと、探索の進行に伴う最良値。今回のコマンドのように `--gamma-schedule` で保存済みスケジュールを読む場合は生成されない。 |
 | `gamma.png`、`alpha.png`、`beta.png` | 反復に沿った各パラメータの推移。 |
 
-`--eval-interval N` で評価間隔を指定する。初期状態と最終反復は必ず記録する。ランダムスケジュールとの比較を追加する場合は `--random-simulations N` を指定する。
+指定コマンドでは5反復ごとにExploitabilityを記録する。初期状態と最終反復も記録する。
 
-候補生成方針の複数条件比較は `python scripts/run_gamma_candidate_loop_engineering.py`、既存候補からの反復改善は `python scripts/run_gamma_candidate_iterative_refinement.py` で実行する。どちらも学習済みモデルを使い、既定ではそれぞれ `results/gamma_candidate_loop_engineering/<UTC日時>/`、`results/gamma_candidate_iterative_refinement/<UTC日時>/` に `loop_results.json` を保存する。完了時には候補値・スケジュールや推奨実行コマンドも保存する。詳細は [gammaスケジュール比較の説明](scripts/README_ddcfr_vs_mcts.md) を参照。
+候補生成方針の複数条件比較と、既存候補からの反復改善を行う補助スクリプトは、主な実装ファイルの一覧に記載した。各スクリプトは `results/` 以下に `loop_results.json` と候補値・スケジュールを保存する。詳細は [gammaスケジュール比較の説明](scripts/README_ddcfr_vs_mcts.md) を参照。
 
 ## Original DDCFR
 
@@ -153,13 +129,7 @@ bash scripts/install.sh
 
 ## Train DDCFR
 
-We use games implemented by [OpenSpiel](https://github.com/deepmind/open_spiel) [1] and [PokerRL](https://github.com/EricSteinberger/PokerRL) [2]. To easily run the code for training, we provide a unified interface. Each experiment will generate an experiment id `logid` and create a unique directory in `logs/es`. Models will be stored in the folder `logs/es/{log_id}/model`. Run the following script to start training.
-
-```bash
-conda activate DDCFR
-python scripts/train_es.py with save_log=True
-```
-
+We use games implemented by [OpenSpiel](https://github.com/deepmind/open_spiel) [1] and [PokerRL](https://github.com/EricSteinberger/PokerRL) [2]. To easily run the code for training, we provide a unified interface. Each experiment will generate an experiment id `logid` and create a unique directory in `logs/es`. Models will be stored in the folder `logs/es/{log_id}/model`.
 
 # Dynamic Discounted Counterfactual Regret Minimization
 
@@ -177,44 +147,22 @@ bash scripts/install.sh
 
 ## Train DDCFR
 
-We use games implemented by [OpenSpiel](https://github.com/deepmind/open_spiel) [1] and [PokerRL](https://github.com/EricSteinberger/PokerRL) [2].  To easily run the code for training, we provide a unified interface. Each experiment will generate an experiment id `logid` and create a unique directory in `logs/es`.  Models will be stored in the folder `logs/es/{log_id}/model `.  Run the following script to start training.
-```bash
-conda activate DDCFR
-python scripts/train_es.py with save_log=True
-```
-
+We use games implemented by [OpenSpiel](https://github.com/deepmind/open_spiel) [1] and [PokerRL](https://github.com/EricSteinberger/PokerRL) [2].  To easily run the code for training, we provide a unified interface. Each experiment will generate an experiment id `logid` and create a unique directory in `logs/es`.  Models will be stored in the folder `logs/es/{log_id}/model `.
 You can modify the configuration in the following ways:
 
 1. Modify the Markov decision process. Edit the file `ddcfr/cfr/cfr_env.py`.
 2. Modify the type and number of training games. Specify your game in `ddcfr/game/game_config.py:get_train_configs`.
 3. Modify the hyperparameters. Edit the file `scripts/train_es.py`.
 4. Train on distributed servers. Follow the instruction of [ray](https://docs.ray.io/en/master/cluster/cloud.html#cluster-private-setup) to set up your private cluster and set `ray.init(address="auto")` in `scripts/train_es.py`.
-5. Train DDCFR using Reinforcement Learning instead of Evolutionary Strategies. Run the following script:
-```bash
-conda activate DDCFR
-python scripts/run_ppo.py with save_log=True
-```
 
 
 ## Test learned discounting schemes by DDCFR
 
-Run the following script to test discounting schemes learned by DDCFR, where `logid` is the generated unique experiment id, and `model_id` is the selected model id. The results are saved in the folder `results`.
-
-```bash
-bash scripts/test_es_model.sh {experiment id} {model_id}
-```
-
-If the model is trained using Reinforcement Learning, run the following script instead:
-```bash
-bash scripts/test_rl_model.sh {experiment id} {model_id}
-```
+Testing learned DDCFR discounting schemes uses the selected experiment and model id. The results are saved in `results`.
 
 ## Test the learned discounting scheme in paper
 
-Run the following script to test learned discounting scheme in paper. The results are saved in the folder `results`.
-```bash
-bash scripts/test_learned_model.sh
-```
+The learned discounting scheme described in the paper can also be evaluated; results are saved in `results`.
 
 ## Citing
 If you use DDCFR in your research, you can cite it as follows:
