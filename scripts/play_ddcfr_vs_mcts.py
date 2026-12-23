@@ -1,10 +1,9 @@
-"""Compare learned DDCFR with DDCFR using a precomputed MCTS gamma schedule."""
+"""Compare learned DDCFR with a full-horizon MCTS gamma schedule search."""
 
 import argparse
 import csv
 import json
 import math
-import secrets
 import sys
 import time
 from datetime import datetime, timezone
@@ -13,17 +12,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_ROOT = ROOT / "results" / "DDCFR_MCTS_Exploitability"
-DEFAULT_BEST_GAMMA_RANGE = (0.0, 11.88251275)
-DEFAULT_BEST_CANDIDATES_PATH = ROOT / "configs" / "mcts_gamma_candidates_best.json"
-DEFAULT_BEST_CENTER_PATH = ROOT / "configs" / "mcts_gamma_candidate_center_best.json"
+DEFAULT_GAMMA_CANDIDATE_CONFIG = (
+    ROOT / "configs" / "mcts_gamma_candidate_generation.json"
+)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ddcfr.cfr import DDCFRSolver
 from ddcfr.game.game_config import KuhnPoker
-from ddcfr.mcts.gamma_candidate_policies import (
-    POLICY_NAMES as GAMMA_CANDIDATE_POLICY_NAMES,
-    create_gamma_candidate_policy,
+from ddcfr.mcts.gamma_candidates import (
+    GENERATION_METHODS as GAMMA_GENERATION_METHODS,
+    generate_gamma_candidate_config,
+    load_gamma_candidate_config,
 )
 from ddcfr.mcts.gamma_schedule_mcts import (
     GammaScheduleMCTS,
@@ -56,33 +56,6 @@ def nonnegative_int(value):
     if value < 0:
         raise argparse.ArgumentTypeError("must be a nonnegative integer")
     return value
-
-
-def positive_float(value):
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        raise argparse.ArgumentTypeError("must be a positive number")
-    if not math.isfinite(value) or value <= 0:
-        raise argparse.ArgumentTypeError("must be a finite positive number")
-    return value
-
-
-def generate_gamma_candidates(gamma_range, gamma_step):
-    low, high = gamma_range
-    if (
-        not math.isfinite(low)
-        or not math.isfinite(high)
-        or low > high
-        or not math.isfinite(gamma_step)
-        or gamma_step <= 0
-    ):
-        raise ValueError("gamma range must be finite and ordered; step must be positive")
-    count = int(math.floor((high - low) / gamma_step + 1e-12))
-    values = [round(low + index * gamma_step, 12) for index in range(count + 1)]
-    if not values:
-        values = [float(low)]
-    return [float(value) for value in values]
 
 
 def convergence_due(iteration, iterations, eval_interval):
@@ -360,16 +333,6 @@ def load_saved_schedule(path, iterations, tau, baseline_schedules):
     return [float(value) for value in schedule], data.get("best_exploitability")
 
 
-def load_candidate_policy_schedule(path, expected_depth):
-    data = json.loads(path.read_text(encoding="utf-8"))
-    schedule = data.get("gamma_schedule") if isinstance(data, dict) else data
-    if not isinstance(schedule, list) or len(schedule) != expected_depth:
-        raise ValueError(f"candidate policy schedule must contain {expected_depth} values")
-    if not all(math.isfinite(float(value)) for value in schedule):
-        raise ValueError("candidate policy schedule contains a non-finite value")
-    return [float(value) for value in schedule]
-
-
 def load_gamma_candidate_values(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     values = data.get("gamma_candidates") if isinstance(data, dict) else data
@@ -383,6 +346,55 @@ def load_gamma_candidate_values(path):
     return sorted(values)
 
 
+def resolve_gamma_candidates(args, parser):
+    """Resolve the candidate-generation output before applying its phase policy."""
+    if args.gamma_schedule is not None:
+        return [], None
+
+    overrides = (
+        args.gamma_range is not None
+        or args.gamma_count is not None
+        or args.gamma_spacing is not None
+    )
+    if args.gamma_candidate_values_file is not None:
+        if overrides:
+            parser.error(
+                "--gamma-candidate-values-file cannot be combined with gamma generation overrides"
+            )
+        try:
+            values = load_gamma_candidate_values(args.gamma_candidate_values_file)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            parser.error(f"invalid gamma candidate values: {error}")
+        return values, {
+            "source": str(args.gamma_candidate_values_file),
+            "method": "explicit_values",
+            "count_generated": len(values),
+        }
+
+    if overrides:
+        if args.gamma_range is None or args.gamma_count is None:
+            parser.error(
+                "candidate generation overrides require both --gamma-range and --gamma-count"
+            )
+        try:
+            config = generate_gamma_candidate_config(
+                args.gamma_range[0],
+                args.gamma_range[1],
+                args.gamma_count,
+                args.gamma_spacing or "linear",
+                args.gamma_generator_seed,
+            )
+        except (ValueError, OverflowError) as error:
+            parser.error(f"invalid gamma candidate generation: {error}")
+        return config["gamma_candidates"], config
+
+    try:
+        config = load_gamma_candidate_config(args.gamma_candidate_config)
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+        parser.error(f"cannot load gamma candidate config: {error}")
+    return config["gamma_candidates"], config
+
+
 def print_search_summary(search, gamma_candidates, tau, iterations, random_search=None):
     print("\nMCTSγスケジュール探索")
     print(f"総反復回数            : {iterations}")
@@ -393,10 +405,27 @@ def print_search_summary(search, gamma_candidates, tau, iterations, random_searc
     print(f"完了回数              : {search['simulations_completed']}")
     print(f"生成ノード数          : {search['nodes_created']}")
     print(f"UCB1探索係数          : {search['exploration_constant']}")
-    print(f"候補生成方針          : {search.get('candidate_policy', 'all')}")
+    if search["simulations_completed"]:
+        print(f"候補分割方式          : {search['gamma_phase_policy']}")
+        print(f"分割前γ候補集合       : {gamma_candidates}")
+        for phase in search.get("phase_summary", []):
+            print(
+                f"{phase['phase']} phase depth/iter: "
+                f"{phase['start_depth']}–{phase['end_depth']} / "
+                f"{phase['start_iteration']}–{phase['end_iteration']}; "
+                f"n={phase['candidate_count']}; "
+                f"min={phase['gamma_min']:.8g}, "
+                f"max={phase['gamma_max']:.8g}, "
+                f"mean={phase['gamma_mean']:.8g}; "
+                f"γ={phase['gamma_candidates']}"
+            )
+    else:
+        print("候補分割方式          : 保存スケジュール再生のため探索なし")
     print(f"報酬                  : {search['reward_definition']}")
     print(f"最大展開深さ          : {search['max_expanded_depth']}")
+    print(f"最大到達深さ          : {search.get('max_reached_depth', 0)}")
     print(f"探索CFR反復数         : {search['simulated_iterations']}")
+    print(f"探索木最大ノード数/深さ: {search['nodes_created']} / {search['max_expanded_depth']}")
     print(f"最良γスケジュール     : {search['best_gamma_schedule']}")
     print(f"最良Exploitability    : {search['best_exploitability']:.10g}")
     trace = search.get("trace", [])
@@ -481,7 +510,7 @@ def save_results(folder, result, experiment_start=None):
         ) as stream:
             fields = [
                 "simulation", "final_exploitability", "best_exploitability",
-                "reward", "selected_tree_depth", "gamma_schedule",
+                "reward", "selected_tree_depth", "initial_schedule", "gamma_schedule",
             ]
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
@@ -549,43 +578,46 @@ def save_results(folder, result, experiment_start=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=(
-            "Compare learned DDCFR with DDCFR using a precomputed MCTS gamma schedule."
+            "Compare learned DDCFR with a full-horizon MCTS gamma schedule search."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--iterations", type=positive_int, default=1000)
     parser.add_argument("--tau", type=positive_int, default=20)
-    parser.add_argument("--simulations", type=positive_int, default=76,
+    parser.add_argument("--simulations", type=positive_int, default=2000,
                         help="total complete MCTS schedule rollouts")
-    parser.add_argument("--simulation-budget", type=nonnegative_int, default=76000,
+    parser.add_argument("--simulation-budget", type=nonnegative_int, default=2000000,
                         help="total simulated CFR iterations; 0=unlimited; only complete rollouts count")
     parser.add_argument("--eval-interval", type=positive_int, default=5,
                         help="record baseline and production exploitability every N iterations and at the end")
     parser.add_argument("--seed", type=nonnegative_int, default=0,
                         help="seed used for the existing DDCFR environment")
     parser.add_argument("--mcts-seed", type=nonnegative_int, default=0,
-                        help="MCTS rollout/expansion seed; omit for fresh randomness")
+                        help="MCTS rollout/expansion seed")
     parser.add_argument("--baseline", choices=["learned", "fixed"], default="learned",
                         help="learned DDCFR or fixed parameters (1.5, 0, 2)")
     parser.add_argument("--model", type=Path, default=ROOT / "models" / "model.pkl",
                         help="ES checkpoint used by the learned DDCFR baseline")
-    parser.add_argument("--gamma-range", type=float, nargs=2, default=DEFAULT_BEST_GAMMA_RANGE,
-                        metavar=("MIN", "MAX"), help="MCTS-only gamma candidate range")
-    parser.add_argument("--gamma-step", type=positive_float, default=1.0,
-                        help="spacing between MCTS gamma candidates")
+    parser.add_argument(
+        "--gamma-candidate-config", type=Path,
+        default=DEFAULT_GAMMA_CANDIDATE_CONFIG,
+        help="candidate-generation settings produced by loop engineering",
+    )
+    parser.add_argument("--gamma-range", type=float, nargs=2, default=None,
+                        metavar=("MIN", "MAX"), help="override candidate range")
+    parser.add_argument("--gamma-count", type=positive_int, default=None,
+                        help="number of candidates when overriding generation settings")
+    parser.add_argument("--gamma-spacing", choices=GAMMA_GENERATION_METHODS,
+                        default=None, help="candidate placement method")
+    parser.add_argument("--gamma-generator-seed", type=int, default=0,
+                        help="seed used by random candidate placement methods")
     parser.add_argument("--gamma-candidate-values-file", type=Path, default=None,
-                        help="JSON list of explicit, possibly irregular MCTS gamma candidates")
-    parser.add_argument("--use-gamma-grid", action="store_true",
-                        help="generate an evenly spaced grid with --gamma-range/--gamma-step")
-    parser.add_argument("--gamma-candidate-policy",
-                        choices=GAMMA_CANDIDATE_POLICY_NAMES,
-                        default="schedule_band_2",
-                        help=(
-                            "depth-aware gamma candidate policy; default selects "
-                            "the two candidates nearest the tuned center schedule"
-                        ))
-    parser.add_argument("--candidate-policy-schedule", type=Path, default=None,
-                        help="center schedule required by schedule-based candidate policies")
+                        help="explicit candidate list before applying the phase policy")
+    parser.add_argument(
+        "--gamma-phase-policy", choices=("uniform", "three_phase"),
+        default="three_phase",
+        help="use all gamma candidates at every depth, or split them high/middle/low by phase",
+    )
     parser.add_argument("--exploration-constant", type=float, default=math.sqrt(2),
                         help="UCB1 exploration coefficient")
     parser.add_argument("--random-simulations", type=nonnegative_int, default=0,
@@ -596,14 +628,6 @@ def main(argv=None):
                         help="save result JSON/CSV and graphs to a new directory")
     args = parser.parse_args(argv)
 
-    if (
-        args.candidate_policy_schedule is None
-        and args.iterations == 1000
-        and args.tau == 20
-        and args.gamma_candidate_policy.startswith(("schedule_band_", "schedule_neighborhood_"))
-    ):
-        args.candidate_policy_schedule = DEFAULT_BEST_CENTER_PATH
-
     if args.baseline == "learned" and not args.model.is_file():
         parser.error(f"model not found: {args.model}")
     if args.output is None:
@@ -611,49 +635,15 @@ def main(argv=None):
         args.output = DEFAULT_OUTPUT_ROOT / run_name
     if args.output.exists():
         parser.error(f"--output must be a new directory: {args.output}")
-    if (
-        not math.isfinite(args.gamma_range[0])
-        or not math.isfinite(args.gamma_range[1])
-        or args.gamma_range[0] > args.gamma_range[1]
-    ):
-        parser.error("--gamma-range must have finite MIN <= MAX")
     if not math.isfinite(args.exploration_constant) or args.exploration_constant < 0:
         parser.error("--exploration-constant must be finite and nonnegative")
-    if args.use_gamma_grid and args.gamma_candidate_values_file is not None:
-        parser.error("--use-gamma-grid cannot be combined with --gamma-candidate-values-file")
-    try:
-        if args.gamma_candidate_values_file is not None:
-            gamma_candidates = load_gamma_candidate_values(args.gamma_candidate_values_file)
-        elif (
-            not args.use_gamma_grid
-            and tuple(args.gamma_range) == DEFAULT_BEST_GAMMA_RANGE
-            and args.gamma_candidate_policy == "schedule_band_2"
-        ):
-            gamma_candidates = load_gamma_candidate_values(DEFAULT_BEST_CANDIDATES_PATH)
-        else:
-            gamma_candidates = generate_gamma_candidates(args.gamma_range, args.gamma_step)
-        if any(
-            value < args.gamma_range[0] or value > args.gamma_range[1]
-            for value in gamma_candidates
-        ):
-            raise ValueError("gamma candidate values must fall inside --gamma-range")
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        parser.error(f"invalid gamma candidates: {error}")
-    policy_center_schedule = None
-    if args.candidate_policy_schedule is not None:
-        try:
-            policy_center_schedule = load_candidate_policy_schedule(
-                args.candidate_policy_schedule,
-                math.ceil(args.iterations / args.tau),
-            )
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            parser.error(f"cannot load candidate policy schedule: {error}")
+    gamma_candidates, gamma_candidate_config = resolve_gamma_candidates(args, parser)
     if (
         args.gamma_schedule is None
-        and args.gamma_candidate_policy.startswith(("schedule_neighborhood_", "schedule_band_"))
-        and policy_center_schedule is None
+        and args.gamma_phase_policy == "three_phase"
+        and len(gamma_candidates) < 3
     ):
-        parser.error("schedule-based candidate policies require --candidate-policy-schedule")
+        parser.error("--gamma-phase-policy three_phase requires at least 3 gamma candidates")
     if args.simulation_budget == 0:
         args.simulation_budget = None
     elif args.simulation_budget is not None and args.simulation_budget < args.iterations:
@@ -668,9 +658,6 @@ def main(argv=None):
             "baseline_beta_schedule": ddcfr_training["baseline_beta_schedule"],
             "baseline_gamma_schedule": ddcfr_training["baseline_gamma_schedule"],
         }
-        if args.mcts_seed is None and args.gamma_schedule is None:
-            args.mcts_seed = secrets.randbits(128)
-
         solver_factory = lambda: _solver_factory(args.iterations, logger)
         random_search = None
         mcts_search_seconds = 0.0
@@ -689,11 +676,7 @@ def main(argv=None):
                 exploration_constant=args.exploration_constant,
                 seed=args.mcts_seed,
                 simulation_budget=args.simulation_budget,
-                candidate_policy=create_gamma_candidate_policy(
-                    args.gamma_candidate_policy,
-                    center_schedule=policy_center_schedule,
-                ),
-                candidate_policy_name=args.gamma_candidate_policy,
+                gamma_phase_policy=args.gamma_phase_policy,
             )
             mcts_search = mcts.search()
             gamma_schedule = mcts_search["best_gamma_schedule"]
@@ -734,11 +717,18 @@ def main(argv=None):
                 "simulations_completed": 0,
                 "simulation_budget": args.simulation_budget,
                 "simulated_iterations": 0,
+                "gamma_candidates": [],
+                "gamma_phase_policy": "not_run",
+                "gamma_phase_candidates": {},
+                "phase_summary": [],
                 "tree_depth": math.ceil(args.iterations / args.tau),
                 "max_expanded_depth": 0,
+                "max_reached_depth": 0,
                 "nodes_created": 0,
                 "exploration_constant": args.exploration_constant,
-                "candidate_policy": args.gamma_candidate_policy,
+                "candidate_policy": "not_run",
+                "depth_stats": [],
+                "depth_summary": [],
                 "reward_definition": "loaded saved schedule; no MCTS search",
                 "root_stats": [],
                 "trace": [],
@@ -800,6 +790,12 @@ def main(argv=None):
         schedules = {
             "iterations": args.iterations,
             "tau": args.tau,
+            "gamma_phase_policy": mcts_search["gamma_phase_policy"],
+            "gamma_candidate_config": gamma_candidate_config,
+            "gamma_candidates": gamma_candidates,
+            "gamma_phase_candidates": mcts_search["gamma_phase_candidates"],
+            "gamma_phase_summary": mcts_search["phase_summary"],
+            "mcts_depth_summary": mcts_search["depth_summary"],
             **baseline_schedules,
             "best_gamma_schedule": gamma_schedule,
             "best_gamma_by_iteration": [

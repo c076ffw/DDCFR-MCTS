@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "generation": {
+    "lower": 0.0,
+    "upper": 5.0,
+    "count_requested": 3,
+    "count_generated": 3,
+    "method": "linear",
+    "seed": 12
+  },
+  "gamma_candidates": [
+    0.0,
+    2.5,
+    5.0
+  ],
+  "selection": {
+    "selected_by": "lowest mean best terminal exploitability across validation seeds",
+    "validation_seeds": [
+      0,
+      1,
+      2
+    ],
+    "mean_best_exploitability": 4.9220951328486175e-05,
+    "validation_results": [
+      {
+        "config_id": "0_5_n3_linear_g12",
+        "mcts_seed": 0,
+        "best_exploitability": 4.764148398536672e-05,
+        "source": "screening"
+      },
+      {
+        "config_id": "0_5_n3_linear_g12",
+        "mcts_seed": 1,
+        "best_exploitability": 5.13270346216288e-05,
+        "source": "validation"
+      },
+      {
+        "config_id": "0_5_n3_linear_g12",
+        "mcts_seed": 2,
+        "best_exploitability": 4.8694335378463016e-05,
+        "source": "validation"
+      }
+    ],
+    "source_config_id": "0_5_n3_linear_g12"
+  }
+}

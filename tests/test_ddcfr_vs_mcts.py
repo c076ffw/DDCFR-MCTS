@@ -5,18 +5,19 @@ import tempfile
 import unittest
 
 from ddcfr.utils.logger import Logger
+from ddcfr.mcts.gamma_candidates import generate_gamma_candidate_config
 from scripts import play_ddcfr_vs_mcts as runner
 
 
 class GammaScheduleRunnerTest(unittest.TestCase):
-    def test_candidate_range_and_step_are_inclusive_when_aligned(self):
+    def test_candidate_range_and_count_include_endpoints_when_linear(self):
         self.assertEqual(
-            runner.generate_gamma_candidates((25.0, 30.0), 1.0),
+            generate_gamma_candidate_config(25.0, 30.0, 6, "linear")["gamma_candidates"],
             [25.0, 26.0, 27.0, 28.0, 29.0, 30.0],
         )
         self.assertEqual(
-            runner.generate_gamma_candidates((25.0, 30.0), 2.0),
-            [25.0, 27.0, 29.0],
+            generate_gamma_candidate_config(25.0, 30.0, 3, "linear")["gamma_candidates"],
+            [25.0, 27.5, 30.0],
         )
 
     def test_fixed_baseline_runs_presearch_and_writes_full_result(self):
@@ -28,9 +29,9 @@ class GammaScheduleRunnerTest(unittest.TestCase):
                 "--tau", "20",
                 "--simulations", "8",
                 "--simulation-budget", "130",
-                "--random-simulations", "8",
                 "--gamma-range", "25", "30",
-                "--gamma-step", "1",
+                "--gamma-count", "6",
+                "--gamma-spacing", "linear",
                 "--eval-interval", "5",
                 "--seed", "3",
                 "--mcts-seed", "11",
@@ -41,9 +42,28 @@ class GammaScheduleRunnerTest(unittest.TestCase):
             self.assertEqual(result["mcts_search"]["simulations_requested"], 8)
             self.assertEqual(result["mcts_search"]["simulations_completed"], 2)
             self.assertEqual(result["mcts_search"]["simulated_iterations"], 130)
-            self.assertEqual(result["random_search"]["simulations_completed"], 2)
+            self.assertEqual(result["mcts_search"]["tree_depth"], 4)
+            self.assertEqual(result["mcts_search"]["gamma_phase_policy"], "three_phase")
+            self.assertEqual(
+                result["mcts_search"]["gamma_phase_candidates"],
+                {"early": [29.0, 30.0],
+                 "middle": [27.0, 28.0],
+                 "late": [25.0, 26.0]},
+            )
+            self.assertLessEqual(result["mcts_search"]["max_reached_depth"], 4)
+            self.assertEqual(result["mcts_search"]["gamma_candidates"],
+                             [25.0, 26.0, 27.0, 28.0, 29.0, 30.0])
+            self.assertEqual(len(result["mcts_search"]["best_gamma_schedule"]), 4)
             self.assertEqual(len(result["schedules"]["best_gamma_schedule"]), 4)
+            chosen = result["schedules"]["best_gamma_schedule"]
+            self.assertTrue(all(value in (29.0, 30.0) for value in chosen[:2]))
+            self.assertTrue(chosen[2] in (27.0, 28.0))
+            self.assertTrue(chosen[3] in (25.0, 26.0))
             self.assertEqual(len(result["schedules"]["best_gamma_by_iteration"]), 65)
+            self.assertEqual(
+                [row["node_count"] for row in result["mcts_search"]["depth_summary"]],
+                [1] + [len(rows) for rows in result["mcts_search"]["depth_stats"][1:]],
+            )
             self.assertTrue(result["training"]["mcts"]["search_production_match"])
 
             baseline_rows = result["training"]["ddcfr"]["history"]
@@ -63,7 +83,6 @@ class GammaScheduleRunnerTest(unittest.TestCase):
                 "result.json", "training.csv", "convergence.csv",
                 "gamma_schedule.json", "mcts_search.csv", "convergence.png",
                 "gamma.png", "alpha.png", "beta.png", "mcts_search.png",
-                "random_search.csv",
             ):
                 self.assertTrue((output / filename).is_file(), filename)
             with (output / "training.csv").open(newline="") as stream:
@@ -73,6 +92,11 @@ class GammaScheduleRunnerTest(unittest.TestCase):
             self.assertEqual(
                 saved_schedule["best_gamma_schedule"],
                 result["schedules"]["best_gamma_schedule"],
+            )
+            self.assertEqual(saved_schedule["gamma_phase_policy"], "three_phase")
+            self.assertEqual(
+                saved_schedule["gamma_phase_candidates"],
+                result["mcts_search"]["gamma_phase_candidates"],
             )
 
     def test_saved_schedule_replays_without_running_mcts(self):

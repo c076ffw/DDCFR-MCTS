@@ -5,6 +5,81 @@ import random
 from numbers import Integral
 
 
+GAMMA_PHASE_NAMES = ("early", "middle", "late")
+
+
+def _balanced_phase_sizes(total):
+    """Split a positive count evenly, assigning remainders early then middle."""
+    quotient, remainder = divmod(total, 3)
+    return {
+        "early": quotient + (1 if remainder >= 1 else 0),
+        "middle": quotient + (1 if remainder >= 2 else 0),
+        "late": quotient,
+    }
+
+
+def split_gamma_candidates_into_phases(gamma_candidates):
+    """Split sorted candidate values into high, middle, and low thirds.
+
+    When the count is not divisible by three, the extra item is assigned to
+    the early group first and then the middle group. Values are returned in
+    ascending order within each group.
+    """
+    values = sorted(float(value) for value in gamma_candidates)
+    if len(values) < 3:
+        raise ValueError(
+            "three_phase requires at least 3 gamma candidates"
+        )
+    if len(set(values)) != len(values):
+        raise ValueError("gamma candidates must be unique for three_phase")
+
+    sizes = _balanced_phase_sizes(len(values))
+    late_count = sizes["late"]
+    middle_count = sizes["middle"]
+    early_count = sizes["early"]
+    return {
+        "early": values[-early_count:],
+        "middle": values[late_count:late_count + middle_count],
+        "late": values[:late_count],
+    }
+
+
+def split_tree_depth_into_phases(tree_depth, tau, iterations):
+    """Return 1-based, near-equal depth and iteration ranges for 3 phases."""
+    if isinstance(tree_depth, bool) or not isinstance(tree_depth, Integral) or tree_depth < 1:
+        raise ValueError("tree_depth must be a positive integer")
+    if isinstance(tau, bool) or not isinstance(tau, Integral) or tau < 1:
+        raise ValueError("tau must be a positive integer")
+    if isinstance(iterations, bool) or not isinstance(iterations, Integral) or iterations < 1:
+        raise ValueError("iterations must be a positive integer")
+
+    sizes = _balanced_phase_sizes(tree_depth)
+    summaries = []
+    next_depth = 1
+    for name in GAMMA_PHASE_NAMES:
+        count = sizes[name]
+        if count:
+            start_depth = next_depth
+            end_depth = next_depth + count - 1
+            start_iteration = (start_depth - 1) * tau + 1
+            end_iteration = min(end_depth * tau, iterations)
+            next_depth = end_depth + 1
+        else:
+            start_depth = None
+            end_depth = None
+            start_iteration = None
+            end_iteration = None
+        summaries.append({
+            "phase": name,
+            "depth_count": count,
+            "start_depth": start_depth,
+            "end_depth": end_depth,
+            "start_iteration": start_iteration,
+            "end_iteration": end_iteration,
+        })
+    return summaries
+
+
 class GammaScheduleNode:
     """One lazily expanded gamma choice in the schedule tree."""
 
@@ -52,6 +127,7 @@ class GammaScheduleMCTS:
         candidate_policy=None,
         candidate_policy_name=None,
         initial_schedules=None,
+        gamma_phase_policy="uniform",
     ):
         for name, value, minimum in (
             ("iterations", iterations, 1),
@@ -96,6 +172,35 @@ class GammaScheduleMCTS:
         self.tau = tau
         self.tree_depth = math.ceil(iterations / tau)
         self.gamma_candidates = tuple(float(value) for value in gamma_candidates)
+        if gamma_phase_policy not in ("uniform", "three_phase"):
+            raise ValueError(
+                "gamma_phase_policy must be 'uniform' or 'three_phase'"
+            )
+        self.gamma_phase_policy = gamma_phase_policy
+        self.phase_depths = split_tree_depth_into_phases(
+            self.tree_depth, tau, iterations,
+        )
+        if gamma_phase_policy == "three_phase":
+            self.gamma_phase_candidates = split_gamma_candidates_into_phases(
+                self.gamma_candidates,
+            )
+        else:
+            self.gamma_phase_candidates = {
+                phase: list(self.gamma_candidates)
+                for phase in GAMMA_PHASE_NAMES
+            }
+        self.phase_summary = []
+        for depth_summary in self.phase_depths:
+            phase = depth_summary["phase"]
+            values = self.gamma_phase_candidates[phase]
+            self.phase_summary.append({
+                **depth_summary,
+                "gamma_candidates": list(values),
+                "candidate_count": len(values),
+                "gamma_min": min(values),
+                "gamma_max": max(values),
+                "gamma_mean": math.fsum(values) / len(values),
+            })
         self.alpha_schedule = tuple(float(value) for value in alpha_schedule)
         self.beta_schedule = tuple(float(value) for value in beta_schedule)
         self.solver_factory = solver_factory
@@ -120,12 +225,19 @@ class GammaScheduleMCTS:
         )
 
     def _candidate_choices(self, depth, previous_gamma):
+        phase = next(
+            row["phase"]
+            for row in self.phase_depths
+            if row["start_depth"] is not None
+            and row["start_depth"] <= depth + 1 <= row["end_depth"]
+        )
+        phase_candidates = list(self.gamma_phase_candidates[phase])
         if self.candidate_policy is None:
-            return list(self.gamma_candidates)
+            return phase_candidates
         choices = list(self.candidate_policy(
             depth,
             previous_gamma,
-            self.gamma_candidates,
+            phase_candidates,
             self.tree_depth,
         ))
         if not choices:
@@ -136,9 +248,9 @@ class GammaScheduleMCTS:
             raise ValueError(
                 f"candidate policy returned duplicate options at depth {depth}"
             )
-        if any(value not in self.gamma_candidates for value in choices):
+        if any(value not in phase_candidates for value in choices):
             raise ValueError(
-                f"candidate policy returned an unknown gamma at depth {depth}"
+                f"candidate policy returned a gamma outside the phase set at depth {depth}"
             )
         return choices
 
@@ -165,6 +277,7 @@ class GammaScheduleMCTS:
         best_schedule = None
         best_exploitability = float("inf")
         trace = []
+        max_reached_depth = 0
 
         if len(self.initial_schedules) > simulation_limit:
             raise ValueError("initial_schedules cannot exceed the rollout budget")
@@ -213,6 +326,7 @@ class GammaScheduleMCTS:
             for item in path:
                 item.visits += 1
                 item.reward_sum += reward
+            max_reached_depth = max(max_reached_depth, path[-1].depth)
             if final_exploitability < best_exploitability:
                 best_exploitability = final_exploitability
                 best_schedule = list(schedule)
@@ -264,6 +378,7 @@ class GammaScheduleMCTS:
             for item in path:
                 item.visits += 1
                 item.reward_sum += reward
+            max_reached_depth = max(max_reached_depth, path[-1].depth)
 
             if final_exploitability < best_exploitability:
                 best_exploitability = final_exploitability
@@ -278,10 +393,40 @@ class GammaScheduleMCTS:
                 "initial_schedule": False,
             })
 
+        depth_stats = [[] for _ in range(self.tree_depth + 1)]
+        pending = [(root, [])]
+        while pending:
+            node, prefix = pending.pop()
+            depth_stats[node.depth].append({
+                "depth": node.depth,
+                "gamma": node.gamma,
+                "prefix": prefix,
+                "visits": node.visits,
+                "mean_reward": node.mean_reward,
+            })
+            for gamma, child in sorted(node.children.items(), reverse=True):
+                pending.append((child, prefix + [gamma]))
+        for rows in depth_stats:
+            rows.sort(key=lambda item: (item["prefix"], item["gamma"] is None))
+        depth_summary = [
+            {
+                "depth": depth,
+                "node_count": len(rows),
+                "total_visits": sum(row["visits"] for row in rows),
+            }
+            for depth, rows in enumerate(depth_stats)
+        ]
         return {
             "best_gamma_schedule": best_schedule,
             "best_exploitability": best_exploitability,
             "reference_exploitability": self.reference_exploitability,
+            "gamma_candidates": list(self.gamma_candidates),
+            "gamma_phase_policy": self.gamma_phase_policy,
+            "gamma_phase_candidates": {
+                phase: list(values)
+                for phase, values in self.gamma_phase_candidates.items()
+            },
+            "phase_summary": self.phase_summary,
             "simulations_requested": self.simulations,
             "simulations_completed": simulation_limit,
             "initial_schedules_evaluated": len(self.initial_schedules),
@@ -289,7 +434,10 @@ class GammaScheduleMCTS:
             "simulated_iterations": simulation_limit * self.iterations,
             "tree_depth": self.tree_depth,
             "max_expanded_depth": max_expanded_depth,
+            "max_reached_depth": max_reached_depth,
             "nodes_created": nodes_created,
+            "depth_stats": depth_stats,
+            "depth_summary": depth_summary,
             "exploration_constant": self.exploration_constant,
             "seed": self.seed,
             "candidate_policy": self.candidate_policy_name,
