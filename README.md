@@ -80,7 +80,6 @@ python scripts/play_ddcfr_vs_mcts.py \
 結果は `results/DDCFR_MCTS_Exploitability/<UTC日時>/` に保存する。`result.json` には両方式の最終Exploitabilityと改善率、分割前・フェーズ別のγ候補、α・β系列、探索統計、深さ別ノード数と訪問数、全rolloutの結果と各処理時間を保存する。`convergence.csv` と `training.csv` には5反復ごとの実測推移、`mcts_search.csv` には完全rolloutごとの報酬と終端Exploitabilityを保存する。
 
 
-実行引数、ループエンジニアリング、保存物の詳細は [gammaスケジュール探索の説明](scripts/README_ddcfr_vs_mcts.md) を参照。
 
 ## Original DDCFR
 
