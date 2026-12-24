@@ -25,6 +25,7 @@ class GammaScheduleRunnerTest(unittest.TestCase):
             output = Path(temporary) / "run"
             result = runner.main([
                 "--baseline", "fixed",
+                "--alpha-beta-policy", "learned",
                 "--iterations", "65",
                 "--tau", "20",
                 "--simulations", "8",
@@ -89,6 +90,7 @@ class GammaScheduleRunnerTest(unittest.TestCase):
                 training_rows = list(csv.DictReader(stream))
             self.assertEqual(len(training_rows), 130)
             saved_schedule = json.loads((output / "gamma_schedule.json").read_text())
+            self.assertEqual(saved_schedule["alpha_beta_policy"], "learned")
             self.assertEqual(
                 saved_schedule["best_gamma_schedule"],
                 result["schedules"]["best_gamma_schedule"],
@@ -107,6 +109,14 @@ class GammaScheduleRunnerTest(unittest.TestCase):
                 "--simulations", "3", "--mcts-seed", "4",
                 "--output", str(first_output),
             ])
+            schedules = first["schedules"]
+            self.assertEqual(schedules["alpha_beta_policy"], "hs")
+            for t, row in enumerate(first["training"]["mcts"]["history"], start=1):
+                self.assertAlmostEqual(row["alpha"], 1 + (3 / 25) * t)
+                self.assertAlmostEqual(row["beta"], -1 - (2 / 25) * t)
+                self.assertEqual(schedules["mcts_alpha_schedule"][t - 1], row["alpha"])
+                self.assertEqual(schedules["mcts_beta_schedule"][t - 1], row["beta"])
+
             replay_output = Path(temporary) / "replay"
             replay = runner.main([
                 "--baseline", "fixed", "--iterations", "25", "--tau", "10",

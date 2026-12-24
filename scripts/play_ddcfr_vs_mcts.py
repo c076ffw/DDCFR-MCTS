@@ -15,6 +15,7 @@ DEFAULT_OUTPUT_ROOT = ROOT / "results" / "DDCFR_MCTS_Exploitability"
 DEFAULT_GAMMA_CANDIDATE_CONFIG = (
     ROOT / "configs" / "mcts_gamma_candidate_generation.json"
 )
+MCTS_LABELS = {"hs": "HS-DCFR+MCTS", "learned": "DDCFR+MCTS"}
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -62,11 +63,11 @@ def convergence_due(iteration, iterations, eval_interval):
     return iteration % eval_interval == 0 or iteration == iterations
 
 
-def compare_exploitability(ddcfr_value, mcts_value):
+def compare_exploitability(ddcfr_value, mcts_value, mcts_label):
     if ddcfr_value < mcts_value:
         lower_value = "DDCFR"
     elif mcts_value < ddcfr_value:
-        lower_value = "DDCFR+MCTS"
+        lower_value = mcts_label
     else:
         lower_value = "equal"
     improvement_rate = None
@@ -81,11 +82,11 @@ def compare_exploitability(ddcfr_value, mcts_value):
     }
 
 
-def print_metrics(comparison):
+def print_metrics(comparison, mcts_label):
     print("\n最終Exploitability（小さいほど戦略の隙が小さい）")
     print(f"DDCFR      : {comparison['ddcfr_exploitability']:.10g}")
-    print(f"DDCFR+MCTS : {comparison['mcts_exploitability']:.10g}")
-    print(f"差（DDCFR+MCTS - DDCFR）: {comparison['mcts_minus_ddcfr']:+.10g}")
+    print(f"{mcts_label} : {comparison['mcts_exploitability']:.10g}")
+    print(f"差（{mcts_label} - DDCFR）: {comparison['mcts_minus_ddcfr']:+.10g}")
     rate = comparison["improvement_rate_percent"]
     if rate is None:
         print("改善率 : N/A（DDCFRのExploitabilityが0）")
@@ -251,6 +252,36 @@ def _solver_factory(iterations, logger):
     return DDCFRSolver(KuhnPoker(iterations=iterations), logger)
 
 
+def resolve_alpha_beta_schedules(iterations, policy, baseline_schedules, saved=None):
+    """Share per-iteration alpha and beta schedules across rollouts and production CFR."""
+    if saved is None:
+        policy = policy or "hs"
+    else:
+        # Older files always used the baseline schedules for MCTS.
+        saved_policy = saved.get("alpha_beta_policy", "learned")
+        if policy is not None and policy != saved_policy:
+            raise ValueError("saved alpha_beta_policy does not match --alpha-beta-policy")
+        policy = saved_policy
+
+    if policy == "hs":
+        steps = range(1, iterations + 1)
+        alpha = [1.0 + 3 * t / iterations for t in steps]
+        beta = [-1.0 - 2 * t / iterations for t in steps]
+    elif policy == "learned":
+        alpha = baseline_schedules["baseline_alpha_schedule"]
+        beta = baseline_schedules["baseline_beta_schedule"]
+    else:
+        raise ValueError(f"unknown alpha_beta_policy: {policy}")
+
+    if saved is not None and "alpha_beta_policy" in saved:
+        if (
+            saved.get("mcts_alpha_schedule") != alpha
+            or saved.get("mcts_beta_schedule") != beta
+        ):
+            raise ValueError("saved MCTS alpha/beta schedules do not match this run")
+    return policy, alpha, beta
+
+
 def run_scheduled_cfr(
     *,
     iterations,
@@ -330,7 +361,8 @@ def load_saved_schedule(path, iterations, tau, baseline_schedules):
         raise ValueError("saved best_gamma_schedule has the wrong length")
     if not all(math.isfinite(float(value)) for value in schedule):
         raise ValueError("saved gamma schedule contains a non-finite value")
-    return [float(value) for value in schedule], data.get("best_exploitability")
+    data["best_gamma_schedule"] = [float(value) for value in schedule]
+    return data
 
 
 def load_gamma_candidate_values(path):
@@ -451,7 +483,7 @@ def print_search_summary(search, gamma_candidates, tau, iterations, random_searc
         )
 
 
-def print_timing(timing):
+def print_timing(timing, mcts_label):
     print("\n実行時間")
     print(f"既存DDCFR             : {timing['baseline_seconds']:.3f} 秒")
     print(f"MCTS探索              : {timing['mcts_search_seconds']:.3f} 秒")
@@ -459,7 +491,7 @@ def print_timing(timing):
         print(f"ランダム探索比較      : {timing['random_search_seconds']:.3f} 秒")
     print(f"本番CFR               : {timing['production_cfr_seconds']:.3f} 秒")
     print(
-        "DDCFR+MCTS合計（探索＋本番CFR）: "
+        f"{mcts_label}合計（探索＋本番CFR）: "
         f"{timing['mcts_and_production_seconds']:.3f} 秒"
     )
     print(
@@ -477,6 +509,8 @@ def _write_json(path, data):
 
 def save_results(folder, result, experiment_start=None):
     folder.mkdir(parents=True, exist_ok=False)
+    schedules = result["schedules"]
+    mcts_label = MCTS_LABELS[schedules["alpha_beta_policy"]]
 
     with (folder / "training.csv").open("x", encoding="utf-8", newline="") as stream:
         fields = [
@@ -499,9 +533,8 @@ def save_results(folder, result, experiment_start=None):
             curve = training["convergence_history"]
             for row in curve:
                 writer.writerow({"agent": agent, **row})
-            convergence["DDCFR" if agent == "ddcfr" else "DDCFR+MCTS"] = curve
+            convergence["DDCFR" if agent == "ddcfr" else mcts_label] = curve
 
-    schedules = result["schedules"]
     _write_json(folder / "gamma_schedule.json", schedules)
     search_trace = result["mcts_search"].get("trace", [])
     if search_trace:
@@ -536,7 +569,7 @@ def save_results(folder, result, experiment_start=None):
 
     training_series = {
         "DDCFR": result["training"]["ddcfr"]["history"],
-        "DDCFR+MCTS": result["training"]["mcts"]["history"],
+        mcts_label: result["training"]["mcts"]["history"],
     }
     save_convergence_plot(
         convergence, folder / "convergence.png", "KuhnPoker convergence",
@@ -596,6 +629,13 @@ def main(argv=None):
                         help="MCTS rollout/expansion seed")
     parser.add_argument("--baseline", choices=["learned", "fixed"], default="learned",
                         help="learned DDCFR or fixed parameters (1.5, 0, 2)")
+    parser.add_argument(
+        "--alpha-beta-policy", choices=tuple(MCTS_LABELS), default=argparse.SUPPRESS,
+        help=(
+            "Use per-iteration HS-DCFR values (hs, default) or reuse the DDCFR "
+            "baseline (learned). Replay defaults to the saved policy."
+        ),
+    )
     parser.add_argument("--model", type=Path, default=ROOT / "models" / "model.pkl",
                         help="ES checkpoint used by the learned DDCFR baseline")
     parser.add_argument(
@@ -658,18 +698,32 @@ def main(argv=None):
             "baseline_beta_schedule": ddcfr_training["baseline_beta_schedule"],
             "baseline_gamma_schedule": ddcfr_training["baseline_gamma_schedule"],
         }
+        saved_schedule = None
+        try:
+            if args.gamma_schedule is not None:
+                saved_schedule = load_saved_schedule(
+                    args.gamma_schedule, args.iterations, args.tau, baseline_schedules,
+                )
+            policy, alpha_schedule, beta_schedule = resolve_alpha_beta_schedules(
+                args.iterations, getattr(args, "alpha_beta_policy", None),
+                baseline_schedules, saved_schedule,
+            )
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot load gamma schedule: {error}")
+        args.alpha_beta_policy = policy
+        mcts_label = MCTS_LABELS[policy]
         solver_factory = lambda: _solver_factory(args.iterations, logger)
         random_search = None
         mcts_search_seconds = 0.0
         random_search_seconds = None
-        if args.gamma_schedule is None:
+        if saved_schedule is None:
             mcts_search_start = time.perf_counter()
             mcts = GammaScheduleMCTS(
                 iterations=args.iterations,
                 tau=args.tau,
                 gamma_candidates=gamma_candidates,
-                alpha_schedule=baseline_schedules["baseline_alpha_schedule"],
-                beta_schedule=baseline_schedules["baseline_beta_schedule"],
+                alpha_schedule=alpha_schedule,
+                beta_schedule=beta_schedule,
                 solver_factory=solver_factory,
                 reference_exploitability=ddcfr_training["exploitability"],
                 simulations=args.simulations,
@@ -691,8 +745,8 @@ def main(argv=None):
                     iterations=args.iterations,
                     tau=args.tau,
                     gamma_candidates=gamma_candidates,
-                    alpha_schedule=baseline_schedules["baseline_alpha_schedule"],
-                    beta_schedule=baseline_schedules["baseline_beta_schedule"],
+                    alpha_schedule=alpha_schedule,
+                    beta_schedule=beta_schedule,
                     solver_factory=solver_factory,
                     reference_exploitability=ddcfr_training["exploitability"],
                     simulations=matched_random_simulations,
@@ -700,18 +754,10 @@ def main(argv=None):
                 )
                 random_search_seconds = time.perf_counter() - random_search_start
         else:
-            try:
-                gamma_schedule, saved_best_exploitability = load_saved_schedule(
-                    args.gamma_schedule,
-                    args.iterations,
-                    args.tau,
-                    baseline_schedules,
-                )
-            except (OSError, ValueError, json.JSONDecodeError) as error:
-                parser.error(f"cannot load gamma schedule: {error}")
+            gamma_schedule = saved_schedule["best_gamma_schedule"]
             mcts_search = {
                 "best_gamma_schedule": gamma_schedule,
-                "best_exploitability": saved_best_exploitability,
+                "best_exploitability": saved_schedule.get("best_exploitability"),
                 "reference_exploitability": ddcfr_training["exploitability"],
                 "simulations_requested": 0,
                 "simulations_completed": 0,
@@ -737,8 +783,8 @@ def main(argv=None):
         production_solver, mcts_training = run_scheduled_cfr(
             iterations=args.iterations,
             tau=args.tau,
-            alpha_schedule=baseline_schedules["baseline_alpha_schedule"],
-            beta_schedule=baseline_schedules["baseline_beta_schedule"],
+            alpha_schedule=alpha_schedule,
+            beta_schedule=beta_schedule,
             gamma_schedule=gamma_schedule,
             solver_factory=solver_factory,
             eval_interval=args.eval_interval,
@@ -764,10 +810,10 @@ def main(argv=None):
         )
 
         if any(
-            left["alpha"] != right["alpha"] or left["beta"] != right["beta"]
-            for left, right in zip(ddcfr_training["history"], mcts_training["history"])
+            row["alpha"] != alpha_schedule[i] or row["beta"] != beta_schedule[i]
+            for i, row in enumerate(mcts_training["history"])
         ):
-            raise RuntimeError("baseline and DDCFR+MCTS alpha/beta schedules differ")
+            raise RuntimeError("production CFR did not use the selected alpha/beta schedules")
 
         timing = {
             "baseline_seconds": ddcfr_training["seconds"],
@@ -780,12 +826,12 @@ def main(argv=None):
             ),
         }
         # Random-search time is reported separately and not folded into the
-        # DDCFR+MCTS algorithm runtime.
+        # MCTS and production CFR runtime.
         if random_search_seconds is not None:
             timing["comparison_pipeline_seconds"] += random_search_seconds
         timing["experiment_total_seconds"] = time.perf_counter() - experiment_start
         comparison = compare_exploitability(
-            ddcfr_training["exploitability"], mcts_training["exploitability"],
+            ddcfr_training["exploitability"], mcts_training["exploitability"], mcts_label,
         )
         schedules = {
             "iterations": args.iterations,
@@ -797,6 +843,9 @@ def main(argv=None):
             "gamma_phase_summary": mcts_search["phase_summary"],
             "mcts_depth_summary": mcts_search["depth_summary"],
             **baseline_schedules,
+            "alpha_beta_policy": args.alpha_beta_policy,
+            "mcts_alpha_schedule": alpha_schedule,
+            "mcts_beta_schedule": beta_schedule,
             "best_gamma_schedule": gamma_schedule,
             "best_gamma_by_iteration": [
                 gamma_schedule[index // args.tau]
@@ -823,9 +872,9 @@ def main(argv=None):
         }
 
         print_search_summary(mcts_search, gamma_candidates, args.tau, args.iterations, random_search)
-        print_metrics(comparison)
+        print_metrics(comparison, mcts_label)
         save_results(args.output, result, experiment_start=experiment_start)
-        print_timing(timing)
+        print_timing(timing, mcts_label)
         return result
     finally:
         logger.close()
